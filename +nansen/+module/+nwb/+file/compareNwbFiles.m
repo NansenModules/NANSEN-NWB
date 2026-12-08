@@ -28,6 +28,9 @@ function differences = compareNwbFiles(referenceFile, candidateFile, options)
 %   datasets with more than N elements, and says so in the table. The
 %   default is Inf.
 %
+%   A missing or extra group or dataset is reported once, without its
+%   attributes and children.
+%
 %   The table has the columns:
 %       Path       - Path in the file, with @ before an attribute name
 %       Kind       - "group", "dataset" or "attribute"
@@ -67,12 +70,12 @@ function differences = compareNwbFiles(referenceFile, candidateFile, options)
     referencePaths = string(keys(referenceEntries));
     candidatePaths = string(keys(candidateEntries));
 
-    for path = setdiff(referencePaths, candidatePaths)
+    for path = topLevelPaths(setdiff(referencePaths, candidatePaths))
         entry = referenceEntries(path);
         rows(end+1, :) = {path, entry.Kind, "missing", describeEntry(entry), "<none>"}; %#ok<AGROW>
     end
 
-    for path = setdiff(candidatePaths, referencePaths)
+    for path = topLevelPaths(setdiff(candidatePaths, referencePaths))
         entry = candidateEntries(path);
         rows(end+1, :) = {path, entry.Kind, "extra", "<none>", describeEntry(entry)}; %#ok<AGROW>
     end
@@ -103,6 +106,18 @@ function differences = compareNwbFiles(referenceFile, candidateFile, options)
         printSummary(differences, referenceFile, candidateFile)
         clear differences
     end
+end
+
+function paths = topLevelPaths(paths)
+%topLevelPaths Leave out paths inside another path of the list
+%   An object that is missing or extra takes its attributes and children
+%   with it, so only the object itself is reported.
+    paths = reshape(paths, 1, []);
+    isInside = false(size(paths));
+    for i = 1:numel(paths)
+        isInside(i) = any(startsWith(paths(i), [paths + "/", paths + "@"]));
+    end
+    paths = paths(~isInside);
 end
 
 function entries = collectEntries(filePath, ignorePattern)
