@@ -184,6 +184,76 @@ classdef builtinConverterTest < matlab.unittest.TestCase
         end
     end
 
+    methods (Test) % Field potential sweeps
+
+        function storesEachSweepOfTheChannelAsAnElectricalSeries(testCase)
+            recording = patchClampRecording(["mV", "mV"], 2);
+            recording.ChannelNames = ["IN 0", "IN 2"];
+
+            nwbFile = testCase.convert(recording, "FieldPotentialSweeps", NWBVariableName="Field", ...
+                ConverterArgs=struct("ChannelName", "IN 2", ...
+                    "DeviceMetadata", struct("name", "EXT-10F"), ...
+                    "ElectrodeGroupMetadata", struct("name", "field", "location", "CA1")));
+
+            testCase.verifyEqual(string(nwbFile.acquisition.keys()), ...
+                ["Field_sweep001", "Field_sweep002"])
+            series = nwbFile.acquisition.get("Field_sweep002");
+            testCase.verifyClass(series, "types.core.ElectricalSeries")
+            testCase.verifyEqual(series.data_conversion, 1e-3)
+            testCase.verifyTrue(nwbFile.general_devices.isKey("EXT-10F"))
+            testCase.verifyTrue(nwbFile.general_extracellular_ephys.isKey("field"))
+        end
+
+        function storesASingleSweepUnderTheItemName(testCase)
+            recording = patchClampRecording("mV", 1);
+
+            nwbFile = testCase.convert(recording, "FieldPotentialSweeps", NWBVariableName="Field", ...
+                ConverterArgs=struct("ChannelIndex", 1, ...
+                    "ElectrodeGroupMetadata", struct("location", "CA1")));
+
+            testCase.verifyEqual(string(nwbFile.acquisition.keys()), "Field")
+        end
+
+        function namesSweepsByTheFormatAndFirstNumber(testCase)
+            recording = patchClampRecording("mV", 2);
+
+            nwbFile = testCase.convert(recording, "FieldPotentialSweeps", NWBVariableName="Field", ...
+                ConverterArgs=struct("ChannelIndex", "1", ...
+                    "SweepNameFormat", "FieldRecordingSweep%04d", "FirstSweepNumber", 0, ...
+                    "ElectrodeGroupMetadata", struct("location", "CA1")));
+
+            testCase.verifyEqual(string(nwbFile.acquisition.keys()), ...
+                ["FieldRecordingSweep0000", "FieldRecordingSweep0001"])
+        end
+
+        function shiftsSweepsByTheStartTimeOffset(testCase)
+            recording = patchClampRecording("mV", 2);
+
+            nwbFile = testCase.convert(recording, "FieldPotentialSweeps", NWBVariableName="Field", ...
+                ConverterArgs=struct("ChannelIndex", 1, "StartTimeOffset", 100, ...
+                    "ElectrodeGroupMetadata", struct("location", "CA1")));
+
+            % 40 samples at 1000 Hz: the second sweep starts 0.04 s after the first
+            testCase.verifyEqual(nwbFile.acquisition.get("Field_sweep002").starting_time, ...
+                100.04, AbsTol=1e-9)
+        end
+
+        function rejectsAChannelThatIsNotAVoltage(testCase)
+            testCase.verifyError( ...
+                @() testCase.convert(patchClampRecording("pA", 1), "FieldPotentialSweeps", ...
+                    ConverterArgs=struct("ChannelIndex", 1, ...
+                        "ElectrodeGroupMetadata", struct("location", "CA1"))), ...
+                "nansen:nwb:converterFailed")
+        end
+
+        function rejectsAnItemThatNamesNoChannel(testCase)
+            testCase.verifyError( ...
+                @() testCase.convert(patchClampRecording("mV", 1), "FieldPotentialSweeps", ...
+                    ConverterArgs=struct("ElectrodeGroupMetadata", struct("location", "CA1"))), ...
+                "nansen:nwb:converterFailed")
+        end
+    end
+
     methods (Test) % Patch-clamp sweeps
 
         function storesEachSweepAsItsOwnCurrentClampSeries(testCase)
