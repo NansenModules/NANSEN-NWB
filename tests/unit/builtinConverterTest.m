@@ -460,6 +460,44 @@ classdef builtinConverterTest < matlab.unittest.TestCase
             testCase.verifyEqual(nwbFile.acquisition.Count, uint64(2))
         end
 
+        function addsEachSweepToTheIcephysTables(testCase)
+            recording = patchClampRecording(["mV", "pA"], 3);
+
+            nwbFile = testCase.convert(recording, "PatchClampSweeps", NWBVariableName="cell", ...
+                ConverterArgs=struct("StimulusType", "step"));
+
+            recordings = nwbFile.general_intracellular_ephys_intracellular_recordings;
+            testCase.verifyEqual(numel(loaded(recordings.id.data)), 3)
+            simultaneous = nwbFile.general_intracellular_ephys_simultaneous_recordings;
+            testCase.verifyEqual(numel(loaded(simultaneous.id.data)), 3)
+            sequential = nwbFile.general_intracellular_ephys_sequential_recordings;
+            testCase.verifyEqual(numel(loaded(sequential.id.data)), 1)
+            testCase.verifyEqual(string(loaded(sequential.stimulus_type.data)), "step")
+        end
+
+        function groupsPairedElectrodesOfOneSweepAsSimultaneous(testCase)
+            recording = patchClampRecording(["mV", "mV"], 2);
+
+            nwbFile = testCase.convert(recording, "PatchClampSweeps", NWBVariableName="pair", ...
+                ConverterArgs=struct( ...
+                    "ElectrodeMetadata", struct("name", {"soma", "axon"}), ...
+                    "ElectrodeChannels", {{1, 2}}));
+
+            testCase.verifyTrue(nwbFile.general_intracellular_ephys.isKey("soma"))
+            testCase.verifyTrue(nwbFile.general_intracellular_ephys.isKey("axon"))
+            recordings = nwbFile.general_intracellular_ephys_intracellular_recordings;
+            testCase.verifyEqual(numel(loaded(recordings.id.data)), 4)
+            simultaneous = nwbFile.general_intracellular_ephys_simultaneous_recordings;
+            testCase.verifyEqual(double(loaded(simultaneous.recordings_index.data))', [2, 4])
+        end
+
+        function leavesTheIcephysTablesOutWhenTheItemSaysSo(testCase)
+            nwbFile = testCase.convert(patchClampRecording("mV", 2), "PatchClampSweeps", ...
+                NWBVariableName="Vm", ConverterArgs=struct("IcephysTables", false));
+
+            testCase.verifyEmpty(nwbFile.general_intracellular_ephys_intracellular_recordings)
+        end
+
         function rejectsDataThatIsNotARecording(testCase)
             testCase.verifyError( ...
                 @() testCase.convert(struct("Data", []), "PatchClampSweeps"), ...
@@ -628,6 +666,13 @@ classdef builtinConverterTest < matlab.unittest.TestCase
             series = nwbFile.processing.get("ophys").nwbdatainterface ...
                 .get("Fluorescence").roiresponseseries.get("RoiSignals_MeanF");
         end
+    end
+end
+
+function value = loaded(value)
+%loaded - The values of a dataset, whether in memory or still in the file
+    if isa(value, 'types.untyped.DataStub')
+        value = value.load();
     end
 end
 
