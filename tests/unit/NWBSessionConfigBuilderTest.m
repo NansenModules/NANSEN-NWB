@@ -264,10 +264,21 @@ classdef NWBSessionConfigBuilderTest < matlab.unittest.TestCase
             % it in a shared file.
             record = subjectRecordStub();
             record.AgeDays = NaN;
+            record.DateOfBirth = NaT;
 
             config = buildFor(sessionStub(), SubjectRecord=record);
 
             testCase.verifyFalse(isfield(config.SubjectMetadata, "age"))
+        end
+
+        function takesTheAgeFromTheBirthDateWhenTheRecordHasNoAge(testCase)
+            % The session is dated 2026-05-10, 90 days after the birth.
+            record = subjectRecordStub();
+            record.AgeDays = NaN;
+
+            config = buildFor(sessionStub(), SubjectRecord=record);
+
+            testCase.verifyEqual(string(config.SubjectMetadata.age), "P90D")
         end
 
         function toleratesARecordWithNoneOfTheExpectedFields(testCase)

@@ -25,8 +25,9 @@ function varargout = writeNwbFile(sessionObject, varargin)
 %   to the Python that has NeuroConv when MATLAB is not configured for it.
 %   A project that knows better, because its files hold the start time
 %   in a form NeuroConv does not read, sets 'SessionStartTimeFcn' to a
-%   function of the session object returning a zoned datetime; it is
-%   asked first.
+%   function of the session object returning a zoned datetime, or
+%   provides that function as <projectName>.nwb.getSessionStartTime,
+%   which is used when the parameter is left empty; it is asked first.
 %
 %   The file is written to the session's folder as
 %   sub-<subjectID>_ses-<sessionID>.nwb. A project that names its files
@@ -40,8 +41,13 @@ function varargout = writeNwbFile(sessionObject, varargin)
 %   'FileGroupsFcn', or the project's <projectName>.nwb.getFileGroups,
 %   is a function of the session object returning a struct array with
 %   one element per file: Name, and optionally OutputPath, Items (the
-%   variable names of the data items in that file) and DataFcn (a
-%   function of a variable name returning that file's part of the data).
+%   variable names of the data items in that file), DataFcn (a
+%   function of a variable name returning that file's part of the data),
+%   Metadata (a struct with any of the sections SessionMetadata,
+%   SubjectMetadata and GeneralMetadata, laid over the session's metadata
+%   for that file, such as a description of the run) and ConverterArgs
+%   (a struct with one field per variable name, each a struct of
+%   converter arguments laid over that item's own for that file).
 %   Each file gets the session's identifier with _<Name> appended.
 %
 %   By default a data item that fails to convert stops the export and
@@ -106,8 +112,10 @@ import nansen.session.SessionMethod
     % A session folder names a date but often no time; the recording's
     % header does, and a NeuroConv interface reads it.
     sessionStartTime = datetime.empty;
-    if ~isempty(params.SessionStartTimeFcn)
-        sessionStartTime = params.SessionStartTimeFcn(sessionObject);
+    startTimeFcn = resolveProjectFcn(params.SessionStartTimeFcn, ...
+        string(currentProject.Name), "getSessionStartTime");
+    if ~isempty(startTimeFcn)
+        sessionStartTime = startTimeFcn(sessionObject);
     elseif ~hasTimeOfDay(sessionObject)
         sessionStartTime = startTimeFromRecording(sessionObject, dataItems, ...
             params.PythonExecutable, params.TimeZone);
@@ -167,17 +175,9 @@ function fileGroups = resolveFileGroups(groupsFcn, projectName, sessionObject)
 %   The parameter, else the project's <projectName>.nwb.getFileGroups.
 
     fileGroups = struct.empty;
-    if isempty(groupsFcn) && strlength(projectName) > 0
-        projectFcnName = projectName + ".nwb.getFileGroups";
-        if ~isempty(which(projectFcnName))
-            groupsFcn = str2func(projectFcnName);
-        end
-    end
+    groupsFcn = resolveProjectFcn(groupsFcn, projectName, "getFileGroups");
     if isempty(groupsFcn)
         return
-    end
-    if ~isa(groupsFcn, 'function_handle')
-        groupsFcn = str2func(char(groupsFcn));
     end
 
     fileGroups = groupsFcn(sessionObject);
@@ -187,7 +187,8 @@ function fileGroups = resolveFileGroups(groupsFcn, projectName, sessionObject)
     if ~isstruct(fileGroups) || ~isfield(fileGroups, 'Name')
         error("nansen:nwb:invalidFileGroups", ...
             ['A file groups function must return a struct array with at ', ...
-             'least the field Name, and optionally OutputPath, Items and DataFcn.'])
+             'least the field Name, and optionally OutputPath, Items, ', ...
+             'DataFcn, Metadata and ConverterArgs.'])
     end
 end
 
@@ -198,7 +199,9 @@ function [config, resolver] = configForGroup(config, fileGroup, defaultResolver)
 %   session's path with _<Name> before the extension), Items (the
 %   variable names of the data items it holds; all by default) and
 %   DataFcn, a function of the variable name returning the group's data,
-%   for a group that is one part, such as one run, of a variable.
+%   for a group that is one part, such as one run, of a variable. It
+%   may also carry Metadata, sections laid over the session's metadata,
+%   and ConverterArgs, per-variable arguments laid over the items' own.
 
     groupName = string(fileGroup.Name);
 
@@ -218,9 +221,88 @@ function [config, resolver] = configForGroup(config, fileGroup, defaultResolver)
         config.SessionMetadata.identifier = string(config.SessionMetadata.identifier) + "_" + groupName;
     end
 
+    % What differs between the files of one session, such as the run a
+    % file holds, is laid over the session's metadata. The identifier is
+    % suffixed first, so a group that names its own identifier keeps it.
+    if isfield(fileGroup, 'Metadata') && ~isempty(fileGroup.Metadata)
+        config = applyGroupMetadata(config, fileGroup.Metadata, groupName);
+    end
+
+    if isfield(fileGroup, 'ConverterArgs') && ~isempty(fileGroup.ConverterArgs)
+        config = applyGroupConverterArgs(config, fileGroup.ConverterArgs, groupName);
+    end
+
     resolver = defaultResolver;
     if isfield(fileGroup, 'DataFcn') && ~isempty(fileGroup.DataFcn)
         resolver = fileGroup.DataFcn;
+    end
+end
+
+function config = applyGroupMetadata(config, groupMetadata, groupName)
+%applyGroupMetadata - Lay a file group's metadata sections over the session's
+
+    import nansen.module.nwb.internal.deepMerge
+
+    sectionNames = ["SessionMetadata", "SubjectMetadata", "GeneralMetadata"];
+    if ~isstruct(groupMetadata) || ~isscalar(groupMetadata)
+        error("nansen:nwb:invalidFileGroups", ...
+            "The Metadata of file group '%s' must be a scalar struct.", groupName)
+    end
+    unknownFields = setdiff(string(fieldnames(groupMetadata)), sectionNames);
+    if ~isempty(unknownFields)
+        error("nansen:nwb:invalidFileGroups", ...
+            ['The Metadata of file group ''%s'' has the section ''%s'', ', ...
+             'but may only carry: %s.'], groupName, unknownFields(1), ...
+            strjoin(sectionNames, ", "))
+    end
+
+    for sectionName = reshape(string(fieldnames(groupMetadata)), 1, [])
+        config.(sectionName) = deepMerge(config.(sectionName), groupMetadata.(sectionName));
+    end
+end
+
+function config = applyGroupConverterArgs(config, groupArgs, groupName)
+%applyGroupConverterArgs - Lay a file group's converter arguments over its items'
+%
+%   An argument that only the file knows, such as which ROIs of a
+%   recording are cells, is given here for the variable it belongs to.
+
+    import nansen.module.nwb.internal.deepMerge
+
+    if ~isstruct(groupArgs) || ~isscalar(groupArgs)
+        error("nansen:nwb:invalidFileGroups", ...
+            "The ConverterArgs of file group '%s' must be a scalar struct.", groupName)
+    end
+
+    variableNames = string([config.DataItems.VariableName]);
+    for name = reshape(string(fieldnames(groupArgs)), 1, [])
+        isMatch = variableNames == name;
+        if ~any(isMatch)
+            % The variable may have been left out of this file by Items.
+            continue
+        end
+        for i = reshape(find(isMatch), 1, [])
+            config.DataItems(i).ConverterArgs = deepMerge( ...
+                config.DataItems(i).ConverterArgs, groupArgs.(name));
+        end
+    end
+end
+
+function fcn = resolveProjectFcn(fcn, projectName, functionName)
+%resolveProjectFcn - The parameter, else the project's <projectName>.nwb.<functionName>
+%
+%   Empty when neither is given.
+
+    if isempty(fcn) && strlength(projectName) > 0
+        projectFcnName = projectName + ".nwb." + functionName;
+        if ~isempty(which(projectFcnName))
+            fcn = str2func(projectFcnName);
+        end
+    end
+    if isempty(fcn)
+        fcn = function_handle.empty;
+    elseif ~isa(fcn, 'function_handle')
+        fcn = str2func(char(fcn));
     end
 end
 
@@ -477,19 +559,5 @@ function pathFcn = resolveOutputPathFcn(pathFcn, projectName)
 %   A project names its files by providing <projectName>.nwb.getOutputPath.
 %   Neither given: empty, and the builder uses its default path.
 
-    if ~isempty(pathFcn)
-        if ~isa(pathFcn, 'function_handle')
-            pathFcn = str2func(char(pathFcn));
-        end
-        return
-    end
-
-    pathFcn = function_handle.empty;
-    if strlength(projectName) == 0
-        return
-    end
-    projectFcnName = projectName + ".nwb.getOutputPath";
-    if ~isempty(which(projectFcnName))
-        pathFcn = str2func(projectFcnName);
-    end
+    pathFcn = resolveProjectFcn(pathFcn, projectName, "getOutputPath");
 end
