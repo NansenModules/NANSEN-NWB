@@ -48,7 +48,12 @@ function varargout = writeNwbFile(sessionObject, varargin)
 %   for that file, such as a description of the run) and ConverterArgs
 %   (a struct with one field per variable name, each a struct of
 %   converter arguments laid over that item's own for that file).
-%   Each file gets the session's identifier with _<Name> appended.
+%   Each file gets the session's identifier with _<Name> appended; a
+%   group whose Name is empty keeps the session's identifier and path, so
+%   a project can use one group to choose the items, metadata and
+%   arguments of a session's single file. A struct array with the field
+%   Name and no elements means the session writes no file, as for a
+%   session whose data is written with another session's.
 %
 %   By default a data item that fails to convert stops the export and
 %   leaves the previous file as it was. Set 'OnItemError' to "continue" to
@@ -109,6 +114,18 @@ import nansen.session.SessionMethod
     % rates the file critically incomplete.
     subjectRecord = findSubjectRecord(currentProject, sessionObject);
 
+    % A project can split a session into files, choose the items of its
+    % one file, or say that it writes none.
+    fileGroups = resolveFileGroups(params.FileGroupsFcn, string(currentProject.Name), sessionObject);
+    if isfield(fileGroups, 'Name') && isempty(fileGroups)
+        fprintf('Session ''%s'' has no NWB file of its own to write.\n', ...
+            string(sessionObject.sessionID))
+        if nargout > 0
+            varargout = {strings(0, 1)};
+        end
+        return
+    end
+
     % A session folder names a date but often no time; the recording's
     % header does, and a NeuroConv interface reads it.
     sessionStartTime = datetime.empty;
@@ -139,7 +156,6 @@ import nansen.session.SessionMethod
     % as a device or an electrode group, from the project's metadata
     % catalog. The resolver turns those names into objects in the file.
     defaultResolver = @(variableName) sessionObject.loadData(char(variableName));
-    fileGroups = resolveFileGroups(params.FileGroupsFcn, string(currentProject.Name), sessionObject);
 
     if isempty(fileGroups)
         nwbFilePath = convertOne(config, defaultResolver, params);
@@ -173,6 +189,8 @@ function fileGroups = resolveFileGroups(groupsFcn, projectName, sessionObject)
 %resolveFileGroups - The files the session is split into, or empty for one
 %
 %   The parameter, else the project's <projectName>.nwb.getFileGroups.
+%   Empty without the field Name means one file for the session; empty
+%   with it, no file at all.
 
     fileGroups = struct.empty;
     groupsFcn = resolveProjectFcn(groupsFcn, projectName, "getFileGroups");
@@ -181,7 +199,8 @@ function fileGroups = resolveFileGroups(groupsFcn, projectName, sessionObject)
     end
 
     fileGroups = groupsFcn(sessionObject);
-    if isempty(fileGroups)
+    if isempty(fileGroups) && ~isfield(fileGroups, 'Name')
+        fileGroups = struct.empty;
         return
     end
     if ~isstruct(fileGroups) || ~isfield(fileGroups, 'Name')
@@ -196,7 +215,8 @@ function [config, resolver] = configForGroup(config, fileGroup, defaultResolver)
 %configForGroup - The session's configuration narrowed to one file group
 %
 %   A group has a Name, and may have an OutputPath (by default the
-%   session's path with _<Name> before the extension), Items (the
+%   session's path with _<Name> before the extension, or the session's
+%   path itself when Name is empty), Items (the
 %   variable names of the data items it holds; all by default) and
 %   DataFcn, a function of the variable name returning the group's data,
 %   for a group that is one part, such as one run, of a variable. It
@@ -204,10 +224,13 @@ function [config, resolver] = configForGroup(config, fileGroup, defaultResolver)
 %   and ConverterArgs, per-variable arguments laid over the items' own.
 
     groupName = string(fileGroup.Name);
+    if isempty(groupName) || ismissing(groupName)
+        groupName = "";
+    end
 
     if isfield(fileGroup, 'OutputPath') && strlength(string(fileGroup.OutputPath)) > 0
         config.OutputPath = string(fileGroup.OutputPath);
-    else
+    elseif strlength(groupName) > 0
         [folder, name, extension] = fileparts(config.OutputPath);
         config.OutputPath = fullfile(folder, name + "_" + groupName + extension);
     end
@@ -217,7 +240,7 @@ function [config, resolver] = configForGroup(config, fileGroup, defaultResolver)
         config.DataItems = config.DataItems(keep);
     end
 
-    if isfield(config.SessionMetadata, 'identifier')
+    if isfield(config.SessionMetadata, 'identifier') && strlength(groupName) > 0
         config.SessionMetadata.identifier = string(config.SessionMetadata.identifier) + "_" + groupName;
     end
 
