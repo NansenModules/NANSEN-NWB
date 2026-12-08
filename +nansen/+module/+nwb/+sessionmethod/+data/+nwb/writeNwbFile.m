@@ -36,6 +36,14 @@ function varargout = writeNwbFile(sessionObject, varargin)
 %   left empty. nansen.module.sharebrain.utility.bids.sessionFilePath
 %   builds such a path from BIDS entities.
 %
+%   A session can be split into several files, for example one per run.
+%   'FileGroupsFcn', or the project's <projectName>.nwb.getFileGroups,
+%   is a function of the session object returning a struct array with
+%   one element per file: Name, and optionally OutputPath, Items (the
+%   variable names of the data items in that file) and DataFcn (a
+%   function of a variable name returning that file's part of the data).
+%   Each file gets the session's identifier with _<Name> appended.
+%
 %   By default a data item that fails to convert stops the export and
 %   leaves the previous file as it was. Set 'OnItemError' to "continue" to
 %   convert the other items, write the file without the failed ones, and
@@ -122,18 +130,97 @@ import nansen.session.SessionMethod
     % Metadata entered in the configurator names linked instances, such
     % as a device or an electrode group, from the project's metadata
     % catalog. The resolver turns those names into objects in the file.
+    defaultResolver = @(variableName) sessionObject.loadData(char(variableName));
+    fileGroups = resolveFileGroups(params.FileGroupsFcn, string(currentProject.Name), sessionObject);
+
+    if isempty(fileGroups)
+        nwbFilePath = convertOne(config, defaultResolver, params);
+    else
+        nwbFilePath = strings(numel(fileGroups), 1);
+        for i = 1:numel(fileGroups)
+            [groupConfig, resolver] = configForGroup(config, fileGroups(i), defaultResolver);
+            nwbFilePath(i) = convertOne(groupConfig, resolver, params);
+        end
+    end
+
+    if nargout > 0
+        varargout = {nwbFilePath};
+    end
+end
+
+function nwbFilePath = convertOne(config, dataResolver, params)
+%convertOne - Write one file of the session
+
     converter = nansen.module.nwb.conversion.NWBFileConverter(config, ...
-        DataResolver=@(variableName) sessionObject.loadData(char(variableName)), ...
+        DataResolver=dataResolver, ...
         MetadataResolver=@nansen.module.nwb.internal.resolveMetadata, ...
         OnItemError=params.OnItemError, ...
         Validate=params.Validate);
 
     nwbFilePath = converter.convert();
-
     fprintf('Finished writing file ''%s''\n', nwbFilePath)
+end
 
-    if nargout > 0
-        varargout = {nwbFilePath};
+function fileGroups = resolveFileGroups(groupsFcn, projectName, sessionObject)
+%resolveFileGroups - The files the session is split into, or empty for one
+%
+%   The parameter, else the project's <projectName>.nwb.getFileGroups.
+
+    fileGroups = struct.empty;
+    if isempty(groupsFcn) && strlength(projectName) > 0
+        projectFcnName = projectName + ".nwb.getFileGroups";
+        if ~isempty(which(projectFcnName))
+            groupsFcn = str2func(projectFcnName);
+        end
+    end
+    if isempty(groupsFcn)
+        return
+    end
+    if ~isa(groupsFcn, 'function_handle')
+        groupsFcn = str2func(char(groupsFcn));
+    end
+
+    fileGroups = groupsFcn(sessionObject);
+    if isempty(fileGroups)
+        return
+    end
+    if ~isstruct(fileGroups) || ~isfield(fileGroups, 'Name')
+        error("nansen:nwb:invalidFileGroups", ...
+            ['A file groups function must return a struct array with at ', ...
+             'least the field Name, and optionally OutputPath, Items and DataFcn.'])
+    end
+end
+
+function [config, resolver] = configForGroup(config, fileGroup, defaultResolver)
+%configForGroup - The session's configuration narrowed to one file group
+%
+%   A group has a Name, and may have an OutputPath (by default the
+%   session's path with _<Name> before the extension), Items (the
+%   variable names of the data items it holds; all by default) and
+%   DataFcn, a function of the variable name returning the group's data,
+%   for a group that is one part, such as one run, of a variable.
+
+    groupName = string(fileGroup.Name);
+
+    if isfield(fileGroup, 'OutputPath') && strlength(string(fileGroup.OutputPath)) > 0
+        config.OutputPath = string(fileGroup.OutputPath);
+    else
+        [folder, name, extension] = fileparts(config.OutputPath);
+        config.OutputPath = fullfile(folder, name + "_" + groupName + extension);
+    end
+
+    if isfield(fileGroup, 'Items') && ~isempty(fileGroup.Items)
+        keep = ismember(string([config.DataItems.VariableName]), string(fileGroup.Items));
+        config.DataItems = config.DataItems(keep);
+    end
+
+    if isfield(config.SessionMetadata, 'identifier')
+        config.SessionMetadata.identifier = string(config.SessionMetadata.identifier) + "_" + groupName;
+    end
+
+    resolver = defaultResolver;
+    if isfield(fileGroup, 'DataFcn') && ~isempty(fileGroup.DataFcn)
+        resolver = fileGroup.DataFcn;
     end
 end
 
@@ -147,6 +234,7 @@ function params = getDefaultParameters()
     params.PythonExecutable = ""; % Python with NeuroConv, when MATLAB is not configured for it
     params.SessionStartTimeFcn = []; % Function of the session returning a zoned start time
     params.OutputPathFcn = []; % Function of the session returning the output file path
+    params.FileGroupsFcn = []; % Function of the session returning the files to split it into
     params.OnItemError = "stop"; % "stop" | "continue": what a failing data item does
 end
 
