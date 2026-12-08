@@ -28,6 +28,14 @@ function varargout = writeNwbFile(sessionObject, varargin)
 %   function of the session object returning a zoned datetime; it is
 %   asked first.
 %
+%   The file is written to the session's folder as
+%   sub-<subjectID>_ses-<sessionID>.nwb. A project that names its files
+%   otherwise sets 'OutputPathFcn' to a function of the session object
+%   returning the full path, or provides that function as
+%   <projectName>.nwb.getOutputPath, which is used when the parameter is
+%   left empty. nansen.module.sharebrain.utility.bids.sessionFilePath
+%   builds such a path from BIDS entities.
+%
 %   By default a data item that fails to convert stops the export and
 %   leaves the previous file as it was. Set 'OnItemError' to "continue" to
 %   convert the other items, write the file without the failed ones, and
@@ -105,6 +113,7 @@ import nansen.session.SessionMethod
         SubjectRecord=subjectRecord, ...
         SubjectAge=sessionSubjectAge(sessionObject), ...
         SessionStartTime=sessionStartTime, ...
+        OutputPathFcn=resolveOutputPathFcn(params.OutputPathFcn, string(currentProject.Name)), ...
         MetadataDefaults=findMetadataDefaults(configurationFolderPath));
 
     % Checking the file is worth the Python round trip here: a session
@@ -137,6 +146,7 @@ function params = getDefaultParameters()
     params.Validate = true; % Check the written file against NWB Best Practices
     params.PythonExecutable = ""; % Python with NeuroConv, when MATLAB is not configured for it
     params.SessionStartTimeFcn = []; % Function of the session returning a zoned start time
+    params.OutputPathFcn = []; % Function of the session returning the output file path
     params.OnItemError = "stop"; % "stop" | "continue": what a failing data item does
 end
 
@@ -370,5 +380,28 @@ function configurationFilePath = getConfigurationFilePath(configurationFolderPat
             ['Multiple NWB configuration files were found. Specify ', ...
              '''ConfigurationFileName'' when running writeNwbFile without ', ...
              'a desktop session.'])
+    end
+end
+
+function pathFcn = resolveOutputPathFcn(pathFcn, projectName)
+%resolveOutputPathFcn - The parameter, else the project's own path function
+%
+%   A project names its files by providing <projectName>.nwb.getOutputPath.
+%   Neither given: empty, and the builder uses its default path.
+
+    if ~isempty(pathFcn)
+        if ~isa(pathFcn, 'function_handle')
+            pathFcn = str2func(char(pathFcn));
+        end
+        return
+    end
+
+    pathFcn = function_handle.empty;
+    if strlength(projectName) == 0
+        return
+    end
+    projectFcnName = projectName + ".nwb.getOutputPath";
+    if ~isempty(which(projectFcnName))
+        pathFcn = str2func(projectFcnName);
     end
 end
