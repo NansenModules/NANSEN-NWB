@@ -681,7 +681,7 @@ function record = subjectRecordStub()
 %subjectRecordStub - Stand-in for a row of the Subject metatable
 %
 %   Carries the fields subjectMetadataFromRecord looks for, with the
-%   names the Roth project's subject table uses.
+%   names a typical project's subject table uses.
 
     record = struct();
     record.SubjectID = 'mouse01';
