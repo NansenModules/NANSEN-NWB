@@ -491,6 +491,32 @@ classdef builtinConverterTest < matlab.unittest.TestCase
             testCase.verifyEqual(double(loaded(simultaneous.recordings_index.data))', [2, 4])
         end
 
+        function numbersSweepsOnAcrossTheFilesOfARecording(testCase)
+            first = patchClampRecording("mV", 2);
+            first.StartTime = datetime(2026, 5, 10, 0, 0, 10);
+            second = patchClampRecording("mV", 1);
+            second.StartTime = datetime(2026, 5, 10, 0, 1, 0);
+
+            nwbFile = testCase.convert([first, second], "PatchClampSweeps", NWBVariableName="Vm");
+
+            testCase.verifyEqual(string(nwbFile.acquisition.keys()), ...
+                ["Vm_sweep001", "Vm_sweep002", "Vm_sweep003"])
+            third = nwbFile.acquisition.get("Vm_sweep003");
+            testCase.verifyEqual(third.sweep_number, uint32(3))
+            testCase.verifyEqual(third.starting_time, 60, AbsTol=1e-9)
+            testCase.verifyEqual(nwbFile.acquisition.get("Vm_sweep001").starting_time, 10, AbsTol=1e-9)
+        end
+
+        function keepsRecordingTimesWhenAlignmentIsOff(testCase)
+            recording = patchClampRecording("mV", 1);
+            recording.StartTime = datetime(2026, 5, 10, 0, 0, 10);
+
+            nwbFile = testCase.convert(recording, "PatchClampSweeps", NWBVariableName="Vm", ...
+                ConverterArgs=struct("AlignToStartTime", false));
+
+            testCase.verifyEqual(nwbFile.acquisition.get("Vm_sweep001").starting_time, 0)
+        end
+
         function leavesTheIcephysTablesOutWhenTheItemSaysSo(testCase)
             nwbFile = testCase.convert(patchClampRecording("mV", 2), "PatchClampSweeps", ...
                 NWBVariableName="Vm", ConverterArgs=struct("IcephysTables", false));

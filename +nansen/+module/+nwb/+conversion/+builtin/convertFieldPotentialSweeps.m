@@ -13,6 +13,11 @@ function nwbFile = convertFieldPotentialSweeps(context)
 %   stored as recorded, with data_conversion set so that they read as
 %   volts.
 %
+%   CONTEXT.Data may also be a struct array, one element per file of a
+%   recording split over several files. Sweeps are numbered on across the
+%   files, and each file is placed on the session's timeline by its
+%   StartTime field.
+%
 %   A recording with one sweep is stored under the item's name, unless
 %   NumberSingleSweep is true. With several, each series is named by
 %   SweepNameFormat.
@@ -36,9 +41,11 @@ function nwbFile = convertFieldPotentialSweeps(context)
 %       NumberSingleSweep      - Name a recording of one sweep by
 %                                SweepNameFormat too, as the later files of
 %                                a multi-file session need; defaults to false
-%       StartTimeOffset        - Seconds from the session start to the start
-%                                of this recording, added to every sweep's
-%                                start time; defaults to 0
+%       StartTimeOffset        - Seconds added to every sweep's start time;
+%                                defaults to 0
+%       AlignToStartTime       - Place each recording that has a StartTime
+%                                at that time on the session's timeline;
+%                                true by default
 %
 %   CONTEXT.Metadata goes into every series: description, comments and the
 %   other properties of an ElectricalSeries. The properties this converter
@@ -59,18 +66,15 @@ function nwbFile = convertFieldPotentialSweeps(context)
 
     import nansen.module.nwb.conversion.getConverterArg
 
-    recording = context.Data;
+    recordings = context.Data;
     variableName = string(context.DataItem.VariableName);
-    assertRecording(recording, variableName)
-
-    samples = recording.Data;
-    if ismatrix(samples)
-        samples = reshape(samples, size(samples, 1), size(samples, 2), 1);
+    for i = 1:numel(recordings)
+        assertRecording(recordings(i), variableName)
     end
-    numSweeps = size(samples, 3);
+    recording = recordings(1);
 
     args = context.ConverterArgs;
-    channel = resolveChannel(args, string(recording.ChannelNames), size(samples, 2), variableName);
+    channel = resolveChannel(args, string(recording.ChannelNames), size(recording.Data, 2), variableName);
     channelName = "ch" + channel;
     if channel <= numel(recording.ChannelNames)
         channelName = strtrim(string(recording.ChannelNames(channel)));
@@ -81,6 +85,7 @@ function nwbFile = convertFieldPotentialSweeps(context)
     firstSweepNumber = toNumber(getConverterArg(args, "FirstSweepNumber", 1));
     numberSingleSweep = toNumber(getConverterArg(args, "NumberSingleSweep", false)) ~= 0;
     startTimeOffset = toNumber(getConverterArg(args, "StartTimeOffset", 0));
+    alignToStartTime = toNumber(getConverterArg(args, "AlignToStartTime", true)) ~= 0;
     baseName = string(context.Placement.Name);
     sweepNameFormat = string(getConverterArg(args, "SweepNameFormat", ""));
     if strlength(sweepNameFormat) == 0
@@ -106,24 +111,40 @@ function nwbFile = convertFieldPotentialSweeps(context)
     end
     metadataNvPairs = namedargs2cell(charStrings(seriesMetadata));
 
-    sweepStartTimes = sweepStartTimesOf(recording, numSweeps) + startTimeOffset;
+    totalSweeps = sum(arrayfun(@(r) size(r.Data, 3), recordings));
+    sweepOffset = 0;
 
-    for sweep = 1:numSweeps
-        series = types.core.ElectricalSeries( ...
-            'data', squeeze(samples(:, channel, sweep)), ...
-            'electrodes', electrodeRegion, ...
-            'data_conversion', conversion, ...
-            'starting_time', sweepStartTimes(sweep), ...
-            'starting_time_rate', recording.SamplingRate, ...
-            'filtering', char(filtering), ...
-            metadataNvPairs{:});
-
-        if numSweeps == 1 && ~numberSingleSweep
-            name = baseName;
-        else
-            name = string(sprintf(sweepNameFormat, firstSweepNumber + sweep - 1));
+    for iRecording = 1:numel(recordings)
+        recording = recordings(iRecording);
+        samples = recording.Data;
+        if ismatrix(samples)
+            samples = reshape(samples, size(samples, 1), size(samples, 2), 1);
         end
-        nwbFile.acquisition.set(char(name), series);
+        numSweeps = size(samples, 3);
+        sweepStartTimes = sweepStartTimesOf(recording, numSweeps) + startTimeOffset;
+        if alignToStartTime
+            sweepStartTimes = sweepStartTimes + ...
+                nansen.module.nwb.conversion.recordingStartOffset(recording, nwbFile, variableName);
+        end
+
+        for sweep = 1:numSweeps
+            series = types.core.ElectricalSeries( ...
+                'data', squeeze(samples(:, channel, sweep)), ...
+                'electrodes', electrodeRegion, ...
+                'data_conversion', conversion, ...
+                'starting_time', sweepStartTimes(sweep), ...
+                'starting_time_rate', recording.SamplingRate, ...
+                'filtering', char(filtering), ...
+                metadataNvPairs{:});
+
+            if totalSweeps == 1 && ~numberSingleSweep
+                name = baseName;
+            else
+                name = string(sprintf(sweepNameFormat, firstSweepNumber + sweepOffset + sweep - 1));
+            end
+            nwbFile.acquisition.set(char(name), series);
+        end
+        sweepOffset = sweepOffset + numSweeps;
     end
 end
 
