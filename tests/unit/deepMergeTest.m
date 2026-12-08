@@ -22,16 +22,16 @@ classdef deepMergeTest < matlab.unittest.TestCase
     methods (Test)
 
         function overlayValueWinsOverBaseValue(testCase)
-            merged = merge(struct("lab", "Default lab"), struct("lab", "Roth lab"));
+            merged = merge(struct("lab", "Default lab"), struct("lab", "Example lab"));
 
-            testCase.verifyEqual(merged.lab, "Roth lab")
+            testCase.verifyEqual(merged.lab, "Example lab")
         end
 
         function baseValueSurvivesWhenOverlayLacksTheField(testCase)
-            merged = merge(struct("institution", "UiO"), struct("lab", "Roth lab"));
+            merged = merge(struct("institution", "UiO"), struct("lab", "Example lab"));
 
             testCase.verifyEqual(merged.institution, "UiO")
-            testCase.verifyEqual(merged.lab, "Roth lab")
+            testCase.verifyEqual(merged.lab, "Example lab")
         end
 
         function overlayFieldAbsentFromBaseIsAdded(testCase)

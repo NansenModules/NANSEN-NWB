@@ -12,6 +12,13 @@ function nwbFile = convertPatchClampSweeps(context)
 %   samples are stored as recorded, with data_conversion set so that they
 %   read as volts or amperes, the units NWB requires.
 %
+%   CONTEXT.Data may also be a struct array, one element per file of a
+%   recording split over several files. The sweeps are then numbered on
+%   across the files, and each file's sweeps are placed on the session's
+%   timeline by its StartTime field, a datetime such as the ABF header
+%   adapter gives. A recording without a StartTime starts at the session
+%   start time.
+%
 %   The clamp mode decides what each channel is. In current clamp a
 %   channel in volts or millivolts is the recorded response, a
 %   CurrentClampSeries in acquisition, and a channel in amperes,
@@ -36,7 +43,18 @@ function nwbFile = convertPatchClampSweeps(context)
 %                             amplifier; the name defaults to "Amplifier"
 %       ElectrodeMetadata   - name, description, location, slice and
 %                             filtering of the pipette; the name defaults
-%                             to "electrode-0"
+%                             to "electrode-0". A struct array, one element
+%                             per pipette, for a paired recording
+%       ElectrodeChannels   - With several pipettes, the channels of each,
+%                             as a cell array of channel index vectors
+%       IcephysTables       - Add the sweeps to the intracellular,
+%                             simultaneous and sequential recordings
+%                             tables; true by default
+%       AlignToStartTime    - Place each recording that has a StartTime
+%                             at that time on the session's timeline;
+%                             true by default
+%       StimulusType        - stimulus_type of the item's sequential
+%                             recording; defaults to StimulusDescription
 %       StimulusDescription - what stimulus_description says; defaults to
 %                             "not described"
 %       ChannelIndex        - channels to store; every channel by default
@@ -66,37 +84,107 @@ function nwbFile = convertPatchClampSweeps(context)
 
     import nansen.module.nwb.conversion.getConverterArg
 
-    recording = context.Data;
-    assertRecording(recording, context.DataItem.VariableName)
-
-    samples = recording.Data;
-    if ismatrix(samples)
-        samples = reshape(samples, size(samples, 1), size(samples, 2), 1);
+    recordings = context.Data;
+    variableName = context.DataItem.VariableName;
+    for i = 1:numel(recordings)
+        assertRecording(recordings(i), variableName)
     end
-    numChannels = size(samples, 2);
-    numSweeps = size(samples, 3);
+
+    % Every recording of a multi-file item must have the same layout
+    numChannels = size(recordings(1).Data, 2);
+    channelUnits = string(recordings(1).ChannelUnits);
 
     args = context.ConverterArgs;
     channelIndex = reshape(getConverterArg(args, "ChannelIndex", 1:numChannels), 1, []);
     stimulusDescription = string(getConverterArg(args, "StimulusDescription", "not described"));
+    alignToStartTime = toLogical(getConverterArg(args, "AlignToStartTime", true));
 
-    channelUnits = string(recording.ChannelUnits);
     clampMode = string(getConverterArg(args, "ClampMode", ...
-        defaultClampMode(channelUnits(channelIndex(1)), context.DataItem.VariableName)));
+        defaultClampMode(channelUnits(channelIndex(1)), variableName)));
     if ~any(clampMode == ["current", "voltage"])
         error("nansen:nwb:invalidConverterArg", ...
             'ClampMode must be "current" or "voltage", but was "%s".', clampMode)
     end
 
-    [sweepStartTimes, startTimeNote] = sweepStartTimesOf(recording, numSweeps, ...
-        context.DataItem.VariableName);
-
     nwbFile = context.NwbFile;
     device = getOrCreateDevice(nwbFile, getConverterArg(args, "DeviceMetadata", struct()));
-    electrode = getOrCreateElectrode(nwbFile, ...
-        getConverterArg(args, "ElectrodeMetadata", struct()), device);
+    [electrodes, channelElectrode] = getOrCreateElectrodes(nwbFile, args, device, ...
+        numChannels, variableName);
+    numElectrodes = numel(electrodes);
 
-    seriesMetadata = itemMetadata(context.Metadata);
+    sweepsPerRecording = arrayfun(@(r) size(r.Data, 3), recordings);
+    totalSweeps = sum(sweepsPerRecording);
+    responses = cell(numElectrodes, totalSweeps);
+    stimuli = cell(numElectrodes, totalSweeps);
+
+    baseName = string(context.Placement.Name);
+    labels = channelLabels(string(recordings(1).ChannelNames), numChannels);
+    sweepOffset = 0;
+
+    for iRecording = 1:numel(recordings)
+        recording = recordings(iRecording);
+        samples = recording.Data;
+        if ismatrix(samples)
+            samples = reshape(samples, size(samples, 1), size(samples, 2), 1);
+        end
+        numSweeps = size(samples, 3);
+
+        [sweepStartTimes, startTimeNote] = sweepStartTimesOf(recording, numSweeps, variableName);
+        if alignToStartTime
+            sweepStartTimes = sweepStartTimes + ...
+                nansen.module.nwb.conversion.recordingStartOffset(recording, nwbFile, variableName);
+        end
+        metadataNvPairs = seriesMetadataPairs(context.Metadata, startTimeNote);
+
+        for channel = channelIndex
+            [seriesConstructor, storedUnit, conversion, isStimulus] = seriesForUnit( ...
+                string(recording.ChannelUnits(channel)), clampMode, variableName);
+            if isStimulus
+                targetGroup = nwbFile.stimulus_presentation;
+            else
+                targetGroup = nwbFile.acquisition;
+            end
+            electrodeIndex = channelElectrode(channel);
+            electrode = electrodes{electrodeIndex};
+
+            for sweep = 1:numSweeps
+                sweepNumber = sweepOffset + sweep;
+                series = seriesConstructor( ...
+                    'data', squeeze(samples(:, channel, sweep)), ...
+                    'data_unit', storedUnit, ...
+                    'data_conversion', conversion, ...
+                    'starting_time', sweepStartTimes(sweep), ...
+                    'starting_time_rate', recording.SamplingRate, ...
+                    'electrode', types.untyped.SoftLink(electrode), ...
+                    'sweep_number', uint32(sweepNumber), ...
+                    'stimulus_description', char(stimulusDescription), ...
+                    metadataNvPairs{:});
+
+                targetGroup.set(char(seriesName(baseName, labels(channel), ...
+                    numChannels, sweepNumber)), series);
+
+                % The first response and stimulus channel of each electrode
+                % make its row of the intracellular recordings table
+                if isStimulus && isempty(stimuli{electrodeIndex, sweepNumber})
+                    stimuli{electrodeIndex, sweepNumber} = series;
+                elseif ~isStimulus && isempty(responses{electrodeIndex, sweepNumber})
+                    responses{electrodeIndex, sweepNumber} = series;
+                end
+            end
+        end
+        sweepOffset = sweepOffset + numSweeps;
+    end
+
+    if toLogical(getConverterArg(args, "IcephysTables", true))
+        addRecordingTables(nwbFile, electrodes, responses, stimuli, ...
+            string(getConverterArg(args, "StimulusType", stimulusDescription)))
+    end
+end
+
+function metadataNvPairs = seriesMetadataPairs(metadata, startTimeNote)
+%seriesMetadataPairs - Name-value pairs of the item metadata for each series
+
+    seriesMetadata = itemMetadata(metadata);
     comments = startTimeNote;
     if isfield(seriesMetadata, "comments")
         comments = strtrim(string(seriesMetadata.comments) + " " + comments);
@@ -106,34 +194,90 @@ function nwbFile = convertPatchClampSweeps(context)
     if strlength(comments) > 0
         metadataNvPairs = [{'comments', char(comments)}, metadataNvPairs];
     end
+end
 
-    baseName = string(context.Placement.Name);
-    labels = channelLabels(string(recording.ChannelNames), numChannels);
+function addRecordingTables(nwbFile, electrodes, responses, stimuli, stimulusType)
+%addRecordingTables - Rows for the item in the icephys tables
+%
+%   One intracellular recording per electrode and sweep, the recordings of
+%   one sweep grouped as simultaneous, and the sweeps of the item grouped
+%   as one sequential recording, the run of one protocol.
 
-    for channel = channelIndex
-        [seriesConstructor, storedUnit, conversion, isStimulus] = seriesForUnit( ...
-            channelUnits(channel), clampMode, context.DataItem.VariableName);
-        if isStimulus
-            targetGroup = nwbFile.stimulus_presentation;
+    import nansen.module.nwb.conversion.icephys.*
+
+    [numElectrodes, numSweeps] = size(responses);
+    rowIds = nan(numElectrodes, numSweeps);
+    for e = 1:numElectrodes
+        hasResponse = ~cellfun(@isempty, responses(e, :));
+        if any(hasResponse)
+            rowIds(e, hasResponse) = appendIntracellularRecordings(nwbFile, ...
+                electrodes{e}, stimuli(e, hasResponse), responses(e, hasResponse));
+        end
+    end
+
+    rowGroups = cell(1, 0);
+    for sweep = 1:numSweeps
+        rows = rowIds(~isnan(rowIds(:, sweep)), sweep);
+        if ~isempty(rows)
+            rowGroups{end+1} = rows; %#ok<AGROW>
+        end
+    end
+    if isempty(rowGroups)
+        return
+    end
+
+    simultaneousIds = appendSimultaneousRecordings(nwbFile, rowGroups);
+    appendSequentialRecording(nwbFile, simultaneousIds, stimulusType);
+end
+
+function [electrodes, channelElectrode] = getOrCreateElectrodes(nwbFile, args, device, numChannels, variableName)
+%getOrCreateElectrodes - The pipettes of the item, and which one each channel is
+%
+%   ElectrodeMetadata may be a struct array, one element per pipette, as
+%   in a paired recording. ElectrodeChannels then lists the channels of
+%   each pipette, as a cell array of index vectors or a numeric vector
+%   giving one pipette per channel. With one pipette every channel is its.
+
+    import nansen.module.nwb.conversion.getConverterArg
+
+    electrodeMetadata = getConverterArg(args, "ElectrodeMetadata", struct());
+    numElectrodes = max(1, numel(electrodeMetadata));
+    channelElectrode = ones(1, numChannels);
+
+    if numElectrodes > 1
+        electrodeChannels = getConverterArg(args, "ElectrodeChannels", []);
+        if iscell(electrodeChannels) && numel(electrodeChannels) == numElectrodes
+            for e = 1:numElectrodes
+                channelElectrode(double(electrodeChannels{e})) = e;
+            end
+        elseif isnumeric(electrodeChannels) && numel(electrodeChannels) == numChannels
+            channelElectrode = double(electrodeChannels(:))';
         else
-            targetGroup = nwbFile.acquisition;
+            error("nansen:nwb:invalidConverterArg", ...
+                ['''%s'' names %d electrodes, so ElectrodeChannels must say ', ...
+                 'which channels each records: a cell array with one vector ', ...
+                 'of channel indices per electrode.'], variableName, numElectrodes)
         end
+    end
 
-        for sweep = 1:numSweeps
-            series = seriesConstructor( ...
-                'data', squeeze(samples(:, channel, sweep)), ...
-                'data_unit', storedUnit, ...
-                'data_conversion', conversion, ...
-                'starting_time', sweepStartTimes(sweep), ...
-                'starting_time_rate', recording.SamplingRate, ...
-                'electrode', types.untyped.SoftLink(electrode), ...
-                'sweep_number', uint32(sweep), ...
-                'stimulus_description', char(stimulusDescription), ...
-                metadataNvPairs{:});
-
-            targetGroup.set(char(seriesName(baseName, labels(channel), ...
-                numChannels, sweep)), series);
+    electrodes = cell(1, numElectrodes);
+    for e = 1:numElectrodes
+        if isempty(electrodeMetadata)
+            metadata = struct();
+        else
+            metadata = electrodeMetadata(e);
         end
+        electrodes{e} = getOrCreateElectrode(nwbFile, metadata, device, ...
+            sprintf("electrode-%d", e - 1));
+    end
+end
+
+function value = toLogical(value)
+%toLogical - A logical argument, also when it came as text
+    if ischar(value) || isstring(value)
+        value = lower(strtrim(string(value))) == "true";
+    else
+        value = logical(value);
     end
 end
 
@@ -311,12 +455,12 @@ function device = getOrCreateDevice(nwbFile, deviceMetadata)
     nwbFile.general_devices.set(char(name), device);
 end
 
-function electrode = getOrCreateElectrode(nwbFile, electrodeMetadata, device)
+function electrode = getOrCreateElectrode(nwbFile, electrodeMetadata, device, defaultName)
 %getOrCreateElectrode - The pipette, created on first use
 
     import nansen.module.nwb.conversion.getConverterArg
 
-    name = string(getConverterArg(electrodeMetadata, "name", "electrode-0"));
+    name = string(getConverterArg(electrodeMetadata, "name", defaultName));
     if nwbFile.general_intracellular_ephys.isKey(name)
         electrode = nwbFile.general_intracellular_ephys.get(name);
         return

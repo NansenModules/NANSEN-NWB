@@ -17,9 +17,9 @@ function merged = deepMerge(baseStruct, overlayStruct)
 %
 %   Example: Lay session metadata over project-wide defaults
 %       defaults = struct("institution", "UiO", "lab", "Vervaeke");
-%       session = struct("lab", "Roth", "session_id", "s01");
+%       session = struct("lab", "Example", "session_id", "s01");
 %       merged = nansen.module.nwb.internal.deepMerge(defaults, session);
-%       % institution "UiO", lab "Roth", session_id "s01"
+%       % institution "UiO", lab "Example", session_id "s01"
 %
 %   See also nansen.module.nwb.config.NWBFileConfiguration
 
