@@ -508,6 +508,51 @@ classdef builtinConverterTest < matlab.unittest.TestCase
             testCase.verifyEqual(double(loaded(simultaneous.recordings_index.data))', [2, 4])
         end
 
+        function selectsChannelsByName(testCase)
+            % Files of one project can record their channels in another order.
+            recording = patchClampRecording(["mV", "mV", "pA"], 1);
+            recording.ChannelNames = ["Field", "Vm", "Im"];
+
+            nwbFile = testCase.convert(recording, "PatchClampSweeps", NWBVariableName="cell", ...
+                ConverterArgs=struct("ChannelIndex", {{'Vm', 'Im'}}));
+
+            testCase.verifyEqual(string(nwbFile.acquisition.keys()), "cell_Vm_sweep001")
+            testCase.verifyTrue(nwbFile.stimulus_presentation.isKey("cell_Im_sweep001"))
+        end
+
+        function rejectsAChannelNameTheRecordingDoesNotHave(testCase)
+            recording = patchClampRecording("mV", 1);
+            recording.ChannelNames = "Vm";
+
+            testCase.verifyError( ...
+                @() testCase.convert(recording, "PatchClampSweeps", NWBVariableName="cell", ...
+                    ConverterArgs=struct("ChannelIndex", "Im")), ...
+                "nansen:nwb:invalidConverterArg")
+        end
+
+        function assignsPairedElectrodesByChannelName(testCase)
+            recording = patchClampRecording(["mV", "mV"], 1);
+            recording.ChannelNames = ["Vaxon", "Vsoma"];
+
+            nwbFile = testCase.convert(recording, "PatchClampSweeps", NWBVariableName="pair", ...
+                ConverterArgs=struct( ...
+                    "ElectrodeMetadata", struct("name", {"soma", "axon"}), ...
+                    "ElectrodeChannels", {{{'Vsoma'}, {'Vaxon'}}}));
+
+            somaSeries = nwbFile.acquisition.get("pair_Vsoma_sweep001");
+            testCase.verifySameHandle(somaSeries.electrode.target, ...
+                nwbFile.general_intracellular_ephys.get("soma"))
+        end
+
+        function numbersSweepsFromTheFirstSweepNumber(testCase)
+            nwbFile = testCase.convert(patchClampRecording("mV", 2), "PatchClampSweeps", ...
+                NWBVariableName="Vm", ConverterArgs=struct("FirstSweepNumber", 0));
+
+            testCase.verifyEqual(sort(string(nwbFile.acquisition.keys())), ...
+                ["Vm_sweep000", "Vm_sweep001"])
+            testCase.verifyEqual(nwbFile.acquisition.get("Vm_sweep000").sweep_number, uint32(0))
+        end
+
         function numbersSweepsOnAcrossTheFilesOfARecording(testCase)
             first = patchClampRecording("mV", 2);
             first.StartTime = datetime(2026, 5, 10, 0, 0, 10);
