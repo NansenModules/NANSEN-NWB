@@ -12,7 +12,8 @@ function nwbFile = convertTimetableToTimeIntervals(context)
 %   session_start_time, which NWB measures every time from.
 %
 %   Every remaining timetable variable becomes a column of the table, so
-%   trial type, outcome and the rest travel with the intervals.
+%   trial type, outcome and the rest travel with the intervals. A column
+%   is described by the timetable's VariableDescriptions where set.
 %
 %   Converter arguments:
 %       StopTimeVariable - Variable holding interval stop times
@@ -116,6 +117,10 @@ function columnArguments = remainingColumns(data)
 %remainingColumns - Carry the other timetable variables into table columns
 
     variableNames = string(data.Properties.VariableNames);
+    descriptions = string(data.Properties.VariableDescriptions);
+    if isempty(descriptions)
+        descriptions = strings(size(variableNames));
+    end
     columnArguments = cell(1, 2*numel(variableNames));
 
     for i = 1:numel(variableNames)
@@ -132,7 +137,17 @@ function columnArguments = remainingColumns(data)
         columnArguments{2*i - 1} = char(variableNames(i));
         columnArguments{2*i} = types.hdmf_common.VectorData( ...
             'data', columnData, ...
-            'description', char("Column " + variableNames(i)));
+            'description', char(columnDescription(variableNames(i), descriptions(i))));
+    end
+end
+
+function description = columnDescription(variableName, variableDescription)
+%columnDescription - The timetable's description of a variable, else a generic one
+
+    if ismissing(variableDescription) || strlength(strtrim(variableDescription)) == 0
+        description = "Column " + variableName;
+    else
+        description = variableDescription;
     end
 end
 

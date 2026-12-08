@@ -130,6 +130,23 @@ classdef builtinConverterTest < matlab.unittest.TestCase
             testCase.verifyEqual(loadData(intervals.vectordata.get("correct"))', [1 0])
         end
 
+        function describesColumnsByTheTimetableDescriptions(testCase)
+            data = timetable(seconds([0; 10]), seconds([5; 15]), ...
+                ["go"; "nogo"], [1; 0], ...
+                VariableNames=["stopTime", "trialType", "correct"]);
+            data.Properties.VariableDescriptions = ["", "Cue shown", ""];
+
+            nwbFile = testCase.convert(data, "TimetableTimeIntervals", ...
+                NWBVariableName="epochs", PrimaryGroup="Intervals", ...
+                ConverterArgs=struct("StopTimeVariable", "stopTime"));
+
+            intervals = intervalsNamed(nwbFile, "epochs");
+            testCase.verifyEqual(string(intervals.vectordata.get("trialType").description), ...
+                "Cue shown")
+            testCase.verifyEqual(string(intervals.vectordata.get("correct").description), ...
+                "Column correct")
+        end
+
         function measuresDatetimesFromTheSessionStart(testCase)
             % NWB measures every time from session_start_time, and the
             % starts and stops of one table must share that origin.
