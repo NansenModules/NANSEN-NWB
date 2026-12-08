@@ -85,8 +85,7 @@ function [metadata, instanceMap] = resolveMetadata(metadata, neuroDataType, nwbF
             nwbType = getFullTypeName(subgroups(i).type);
             instanceName = metadata.(lower(subgroups(i).type));
 
-            catalog = nansen.module.nwb.internal.getMetadataCatalog( nwbType );
-            embeddedMetadata = catalog.get(instanceName);
+            embeddedMetadata = nansen.module.nwb.internal.getStoredMetadataItem(nwbType, instanceName);
             [embeddedMetadata, ~] = utility.struct.popfield(embeddedMetadata, 'Uuid', false);
             
             [embeddedMetadata, instanceMap] = ...
@@ -194,8 +193,6 @@ function [dynamicTable, instanceMap] = convertElectrodeGroups(dynamicTable, nwbF
     groupName = dynamicTable.group_name;
 
     nwbType = getMatNWBTypeName('core', 'ElectrodeGroup');
-    catalog = nansen.module.nwb.internal.getMetadataCatalog(nwbType);
-    
     objectViews = cell(size(groupName));
 
     for i = 1:numel(groupName)
@@ -206,7 +203,7 @@ function [dynamicTable, instanceMap] = convertElectrodeGroups(dynamicTable, nwbF
             iGroupName = groupName(i);
         end
         
-        iElectrodeGroup = catalog.get(iGroupName);
+        iElectrodeGroup = nansen.module.nwb.internal.getStoredMetadataItem(nwbType, iGroupName);
         [iElectrodeGroup, instanceMap] = ...
             nansen.module.nwb.internal.resolveMetadata(...
                 iElectrodeGroup, nwbType, nwbFile, instanceMap);
