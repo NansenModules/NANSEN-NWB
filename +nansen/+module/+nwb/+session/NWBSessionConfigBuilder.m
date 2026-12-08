@@ -156,6 +156,13 @@ classdef NWBSessionConfigBuilder
             % record holds, so it wins.
             if strlength(strtrim(options.SubjectAge)) > 0
                 subjectMetadata.age = ageTextToIso8601(options.SubjectAge);
+            elseif ~isfield(subjectMetadata, "age") && ~isempty(options.SubjectRecord)
+                % A record with a birth date but no age gives the age on
+                % the day of the session.
+                ageDays = ageInDaysAtSession(options.SubjectRecord, sessionObject);
+                if ~isempty(ageDays)
+                    subjectMetadata.age = "P" + string(ageDays) + "D";
+                end
             end
 
             config = nansen.module.nwb.config.NWBFileConfiguration( ...
@@ -628,6 +635,34 @@ function value = readRecordField(record, fieldName)
     catch
         % A property whose get method fails carries no usable value.
         value = [];
+    end
+end
+
+function ageDays = ageInDaysAtSession(subjectRecord, sessionObject)
+%ageInDaysAtSession - Whole days from the record's birth date to the session date
+%
+%   Empty when either date is missing, or the session is dated before the
+%   birth, which says one of the dates is wrong rather than giving an age.
+
+    ageDays = [];
+    dateOfBirth = readRecordField(subjectRecord, "DateOfBirth");
+    sessionDate = [];
+    try
+        sessionDate = sessionObject.Date;
+    catch
+        % A session without a date gives no age.
+    end
+    if ~(isdatetime(dateOfBirth) && isscalar(dateOfBirth) && ~isnat(dateOfBirth)) ...
+            || ~(isdatetime(sessionDate) && isscalar(sessionDate) && ~isnat(sessionDate))
+        return
+    end
+    % Compare calendar days, so a birth date and a session date in
+    % different zones, or none, still count whole days.
+    dateOfBirth = datetime(dateOfBirth.Year, dateOfBirth.Month, dateOfBirth.Day);
+    sessionDate = datetime(sessionDate.Year, sessionDate.Month, sessionDate.Day);
+    numDays = round(days(sessionDate - dateOfBirth));
+    if numDays >= 0
+        ageDays = numDays;
     end
 end
 
